@@ -1,80 +1,117 @@
-"""Test runner: runs every .ml program in tests/ and public/ and writes results.txt.
+"""MiniLang test runner (works for Python and Java submissions).
 
-    python run_tests.py
+Each test program states its expected outputs in comments, one per line:
 
-Each test file starts with comment lines of the form
-
-    # expect ast: (+ 1 2)
+    # expect ast: (+ 1 (* 2 3))
     # expect check: OK
-    # expect static: 3
-    # expect dynamic: 3
+    # expect static: 7
+    # expect dynamic: 7
 
-For every such line the matching command is run and its actual output is
-compared with the expected text. The program, command, actual output and
-PASS/FAIL are written to results.txt (the content of report Appendix C).
+Keys: ast, check, static (run --scope=static), dynamic (run --scope=dynamic).
+For errors, the expected text only needs to be a prefix of the actual output,
+so "# expect check: TYPE ERROR" accepts any type-error message and
+"# expect ast: PARSE ERROR at 1:11" accepts any expected-token wording.
 
-NOTE: this is our own stand-in written to the format described in the
-brief. If the starter-kit run_tests.py from the LMS uses a different
-"# expect" syntax, regenerate results.txt with the starter-kit script.
+Usage:
+    python run_tests.py                       # runs every .ml file under tests/
+    python run_tests.py --cmd "java -jar minilang.jar"
+    python run_tests.py tests/public tests/mine --out results.txt
 """
-
+import argparse
+import glob
+import os
+import shlex
 import subprocess
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-
-COMMANDS = {
+KEY_ARGS = {
     "ast": ["ast"],
     "check": ["check"],
     "static": ["run", "--scope=static"],
     "dynamic": ["run", "--scope=dynamic"],
 }
+ERROR_PREFIXES = ("PARSE ERROR", "TYPE ERROR", "RUNTIME ERROR")
 
 
-def read_expectations(path: Path) -> list[tuple[str, str]]:
-    expectations = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.startswith("# expect "):
-            command, _, expected = line[len("# expect "):].partition(":")
-            expectations.append((command.strip(), expected.strip()))
-    return expectations
+def expectations(path):
+    found = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if s.startswith("#") and "expect" in s:
+                body = s.lstrip("#").strip()
+                if body.startswith("expect ") and ":" in body:
+                    key, value = body[len("expect "):].split(":", 1)
+                    key = key.strip()
+                    if key in KEY_ARGS:
+                        found.append((key, value.strip()))
+    return found
 
 
-def run_command(command: str, path: Path) -> tuple[str, str]:
-    sub, *flags = COMMANDS[command]
-    rel = path.relative_to(ROOT).as_posix()
-    shown = " ".join(["python", "minilang.py", sub, rel, *flags])
-    done = subprocess.run(
-        [sys.executable, "minilang.py", sub, rel, *flags],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    return shown, (done.stdout + done.stderr).strip()
+def matches(expected, actual):
+    if expected.startswith(ERROR_PREFIXES):
+        return actual.startswith(expected)
+    return actual == expected
 
 
-def main() -> int:
-    files = sorted((ROOT / "public").glob("*.ml")) + sorted((ROOT / "tests").glob("*.ml"))
-    out, passed, failed = [], 0, 0
+def run(cmd, key, path):
+    args = shlex.split(cmd)
+    sub = KEY_ARGS[key]
+    full = args + [sub[0], path] + sub[1:]
+    try:
+        out = subprocess.run(full, capture_output=True, text=True, timeout=10)
+        text = (out.stdout or "").strip().splitlines()
+        return " ".join(full), (text[0] if text else (out.stderr or "").strip())
+    except subprocess.TimeoutExpired:
+        return " ".join(full), "TIMEOUT"
 
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dirs", nargs="*", default=["tests"])
+    ap.add_argument("--cmd", default=None,
+                    help='command to run MiniLang (default: "python minilang.py",'
+                         ' or "java -jar minilang.jar" if minilang.py is absent)')
+    ap.add_argument("--out", default="results.txt")
+    a = ap.parse_args()
+    if a.cmd is None:
+        a.cmd = (f"{shlex.quote(sys.executable)} minilang.py" if os.path.exists("minilang.py")
+                 else "java -jar minilang.jar")
+
+    files = []
+    for d in a.dirs:
+        files += sorted(glob.glob(os.path.join(d, "**", "*.ml"), recursive=True))
+    if not files:
+        print("no .ml files found")
+        return 1
+
+    passed = total = skipped = 0
+    lines = []
     for path in files:
-        out.append("=" * 72)
-        out.append(path.relative_to(ROOT).as_posix())
-        out.append("-" * 72)
-        out.append(path.read_text(encoding="utf-8").rstrip())
-        out.append("-" * 72)
-        for command, expected in read_expectations(path):
-            shown, actual = run_command(command, path)
-            ok = actual == expected
-            passed, failed = passed + ok, failed + (not ok)
-            out.append(f"$ {shown}")
-            out.append(actual)
-            out.append("[PASS]" if ok else f"[FAIL] expected: {expected}")
-        out.append("")
-
-    out.append(f"SUMMARY: {passed} passed, {failed} failed")
-    (ROOT / "results.txt").write_text("\n".join(out) + "\n", encoding="utf-8")
-    print(out[-1])
-    return 1 if failed else 0
+        exps = expectations(path)
+        if not exps:
+            print(f"SKIP {path} (no '# expect' lines)")
+            skipped += 1
+            continue
+        with open(path, encoding="utf-8") as f:
+            lines += [f"=== {path}", f.read().rstrip(), ""]
+        for key, expected in exps:
+            total += 1
+            command, actual = run(a.cmd, key, path)
+            ok = matches(expected, actual)
+            passed += ok
+            status = "PASS" if ok else "FAIL"
+            print(f"{status} {path} [{key}]" + ("" if ok else
+                  f"\n     expected: {expected}\n     actual:   {actual}"))
+            lines += [f"$ {command}", actual, f"[{status}] expected: {expected}", ""]
+    summary = f"{passed}/{total} passed" + (f", {skipped} file(s) skipped (no '# expect' lines)" if skipped else "")
+    print("\n" + summary)
+    if total == 0:
+        print("FAIL: no expectations were checked")
+    with open(a.out, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + f"\n{summary}\n")
+    print(f"results written to {a.out}")
+    return 0 if total > 0 and passed == total and skipped == 0 else 1
 
 
 if __name__ == "__main__":
