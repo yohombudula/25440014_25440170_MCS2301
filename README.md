@@ -32,7 +32,7 @@ Every command prints exactly one line. Errors start with `PARSE ERROR at <line>:
 Run everything and regenerate `results.txt`:
 
 ```
-python run_tests.py
+python run_tests.py public tests --cmd "python minilang.py"
 ```
 
 Each test states its expected output in `# expect` comments at the top of the file.
