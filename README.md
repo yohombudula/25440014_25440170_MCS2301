@@ -9,6 +9,8 @@
   - Rule 1: `^` is right-associative (`2 ^ 3 ^ 2 = 512`)
   - Construct A: comparisons `<=` and `!=`
   - Construct B: unary minus `-e` (`-2 ^ 2 = -4`)
+  - **Video (unlisted YouTube):** https://www.youtube.com/watch?v=9zYZoSEiP2g
+
 ## Requirements
 
 Python 3.10 or later. Standard library only; nothing to install or build.
